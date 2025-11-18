@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Pixel Painter Full</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>
+html, body { margin:0; padding:0; height:100%; overflow:hidden; background:#fff; font-family:Arial; }
+#canvas { display:block; position:absolute; top:0; left:0; touch-action:none; image-rendering:pixelated; }
+#toggleToolbar { position:absolute; top:10px; left:10px; z-index:3; padding:8px; border:none; border-radius:6px; background:#444; color:white; cursor:pointer; }
+#toolbar { position:absolute; top:0; left:-160px; width:160px; height:100%; background:#222; color:white; display:flex; flex-direction:column; z-index:2; transition:left 0.3s; box-shadow:2px 0 5px black; }
+#toolbar.show { left:0; }
+#colorSpectrum { width:140px; height:160px; margin:5px auto; border:1px solid white; flex-shrink:0; }
+#toolbarButtons { flex:1; display:flex; flex-direction:column; overflow-y:auto; align-items:center; }
+#toolbar button { width:140px; margin:5px 0; padding:8px; border:none; border-radius:6px; background:#333; color:white; cursor:pointer; font-size:12px; }
+#toolbar button.active { background:#555; }
+#brushSlider { width:120px; margin:5px auto; }
+#saveBox { position:absolute; bottom:10px; left:50%; transform:translateX(-50%); width:90%; height:100px; font-family:monospace; z-index:1; }
+</style>
+</head>
+<body>
+
+<button id="toggleToolbar">☰ Tools</button>
+
+<div id="toolbar">
+  <canvas id="colorSpectrum"></canvas>
+  <input type="range" min="1" max="50" value="5" id="brushSlider">
+  <div id="toolbarButtons">
+    <button id="brushBtn">Brush</button>
+    <button id="eraserBtn">Eraser</button>
+    <button id="lineBtn">Line</button>
+    <button id="rectBtn">Rect</button>
+    <button id="circleBtn">Circle</button>
+    <button id="bucketBtn">Bucket</button>
+    <button id="eyedropBtn">Eyedrop</button>
+    <button id="mirrorHBtn">Mirror H</button>
+    <button id="mirrorVBtn">Mirror V</button>
+    <button id="undoBtn">Undo</button>
+    <button id="redoBtn">Redo</button>
+    <button id="gridBtn">Grid</button>
+    <button id="saveRLEBtn">Save</button>
+    <button id="loadRLEBtn">Load</button>
+    <button id="exportPNGBtn">Export PNG</button>
+  </div>
+</div>
+
+<canvas id="canvas"></canvas>
+<textarea id="saveBox" placeholder="RLE save data appears here..."></textarea>
+
+<script>
+const canvas=document.getElementById("canvas");
+const ctx=canvas.getContext("2d");
+let currentTool="brush", brushColor="#ff0000", brushSize=5;
+let mirrorH=false, mirrorV=false, showGrid=false;
+let mouseDown=false, lastX=0, lastY=0;
+let history=[], historyStep=-1;
+
+function resizeCanvas(){ canvas.width=window.innerWidth; canvas.height=window.innerHeight; drawGrid(); }
+window.addEventListener("resize", resizeCanvas); resizeCanvas();
+
+// --- Drawing primitives ---
+function drawCircle(x,y,color,size){
+  ctx.fillStyle=color;
+  ctx.beginPath();
+  ctx.arc(x+0.5,y+0.5,size,0,Math.PI*2); ctx.fill();
+  if(mirrorH){ ctx.beginPath(); ctx.arc(canvas.width-1-x+0.5,y+0.5,size,0,Math.PI*2); ctx.fill(); }
+  if(mirrorV){ ctx.beginPath(); ctx.arc(x+0.5,canvas.height-1-y+0.5,size,0,Math.PI*2); ctx.fill(); }
+  if(mirrorH && mirrorV){ ctx.beginPath(); ctx.arc(canvas.width-1-x+0.5,canvas.height-1-y+0.5,size,0,Math.PI*2); ctx.fill(); }
+}
+
+function drawLinePixels(x0,y0,x1,y1,color,size){
+  let dx=x1-x0, dy=y1-y0, steps=Math.max(Math.abs(dx),Math.abs(dy));
+  for(let i=0;i<=steps;i++){
+    let x=Math.round(x0+dx*i/steps), y=Math.round(y0+dy*i/steps);
+    drawCircle(x,y,color,size);
+  }
+}
+
+function drawRect(x1,y1,x2,y2,color){
+  let x=Math.min(x1,x2), y=Math.min(y1,y2), w=Math.abs(x2-x1), h=Math.abs(y2-y1);
+  for(let i=0;i<=w;i++) for(let j=0;j<=h;j++) drawCircle(x+i,y+j,color,0.5);
+  if(mirrorH) for(let i=0;i<=w;i++) for(let j=0;j<=h;j++) drawCircle(canvas.width-1-(x+i),y+j,color,0.5);
+  if(mirrorV) for(let i=0;i<=w;i++) for(let j=0;j<=h;j++) drawCircle(x+i,canvas.height-1-(y+j),color,0.5);
+  if(mirrorH && mirrorV) for(let i=0;i<=w;i++) for(let j=0;j<=h;j++) drawCircle(canvas.width-1-(x+i),canvas.height-1-(y+j),color,0.5);
+}
+
+function drawCircleShape(x1,y1,x2,y2,color){
+  let r=Math.floor(Math.sqrt((x2-x1)**2+(y2-y1)**2));
+  for(let i=-r;i<=r;i++) for(let j=-r;j<=r;j++) if(i*i+j*j<=r*r) drawCircle(x1+i,y1+j,color,0.5);
+}
+
+// --- Toolbar ---
+const toolbar=document.getElementById("toolbar");
+document.getElementById("toggleToolbar").onclick=()=>toolbar.classList.toggle("show");
+function setTool(tool){ currentTool=tool; document.querySelectorAll("#toolbar button").forEach(b=>b.classList.remove("active")); document.getElementById(tool+"Btn")?.classList.add("active"); }
+["brush","eraser","line","rect","circle","bucket","eyedrop"].forEach(t=>document.getElementById(t+"Btn").onclick=()=>setTool(t));
+document.getElementById("mirrorHBtn").onclick=()=>mirrorH=!mirrorH;
+document.getElementById("mirrorVBtn").onclick=()=>mirrorV=!mirrorV;
+document.getElementById("gridBtn").onclick=()=>{showGrid=!showGrid; drawGrid();};
+document.getElementById("undoBtn").onclick=undo;
+document.getElementById("redoBtn").onclick=redo;
+document.getElementById("brushSlider").oninput=e=>brushSize=parseInt(e.target.value);
+
+// --- Color Spectrum ---
+const spectrum=document.getElementById("colorSpectrum");
+const spectrumCtx=spectrum.getContext("2d");
+function drawSpectrum(){
+  spectrum.width=140; spectrum.height=160;
+  let grad=spectrumCtx.createLinearGradient(0,0,0,spectrum.height);
+  grad.addColorStop(0,"#ff0000"); grad.addColorStop(0.17,"#ffff00"); grad.addColorStop(0.33,"#00ff00");
+  grad.addColorStop(0.5,"#00ffff"); grad.addColorStop(0.67,"#0000ff"); grad.addColorStop(0.83,"#ff00ff"); grad.addColorStop(1,"#ff0000");
+  spectrumCtx.fillStyle=grad; spectrumCtx.fillRect(0,0,spectrum.width,spectrum.height);
+}
+drawSpectrum();
+spectrum.addEventListener("click",e=>{
+  let rect=spectrum.getBoundingClientRect();
+  let px=Math.floor(e.clientX-rect.left), py=Math.floor(e.clientY-rect.top);
+  let data=spectrumCtx.getImageData(px,py,1,1).data;
+  brushColor=`rgb(${data[0]},${data[1]},${data[2]})`;
+});
+
+// --- Pointer events ---
+canvas.addEventListener("pointerdown",e=>{
+  mouseDown=true;
+  [lastX,lastY]=[Math.floor(e.clientX), Math.floor(e.clientY)];
+});
+canvas.addEventListener("pointerup",e=>{ if(mouseDown){ mouseDown=false; saveHistory(); drawGrid(); } });
+canvas.addEventListener("pointermove",e=>{
+  if(!mouseDown) return;
+  let x=Math.floor(e.clientX), y=Math.floor(e.clientY);
+  const color=currentTool==="eraser"?"#ffffff":brushColor;
+
+  if(currentTool==="brush" || currentTool==="eraser") drawLinePixels(lastX,lastY,x,y,color,brushSize);
+  else if(currentTool==="line"){ ctx.putImageData(history[historyStep],0,0); drawLinePixels(lastX,lastY,x,y,color,brushSize); }
+  else if(currentTool==="rect"){ ctx.putImageData(history[historyStep],0,0); drawRect(lastX,lastY,x,y,color); }
+  else if(currentTool==="circle"){ ctx.putImageData(history[historyStep],0,0); drawCircleShape(lastX,lastY,x,y,color); }
+
+  lastX=x; lastY=y;
+});
+
+// --- History ---
+function saveHistory(){ if(historyStep<history.length-1) history.splice(historyStep+1); history.push(ctx.getImageData(0,0,canvas.width,canvas.height)); historyStep++; }
+function undo(){ if(historyStep>0){ historyStep--; ctx.putImageData(history[historyStep],0,0); drawGrid(); } }
+function redo(){ if(historyStep<history.length-1){ historyStep++; ctx.putImageData(history[historyStep],0,0); drawGrid(); } }
+
+// --- Grid ---
+function drawGrid(){
+  ctx.putImageData(history[historyStep]||ctx.getImageData(0,0,canvas.width,canvas.height),0,0);
+  if(showGrid){
+    ctx.save();
+    ctx.strokeStyle="rgba(0,0,0,0.1)";
+    ctx.lineWidth=1;
+    for(let x=0;x<canvas.width;x+=10){ ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,canvas.height); ctx.stroke(); }
+    for(let y=0;y<canvas.height;y+=10){ ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(canvas.width,y); ctx.stroke(); }
+    ctx.restore();
+  }
+}
+
+// --- RLE Save/Load ---
+function saveRLE(){
+  let data=[], img=ctx.getImageData(0,0,canvas.width,canvas.height).data;
+  for(let i=0;i<img.length;i+=4) data.push(((1<<16)+(img[i]<<8)+img[i+1]).toString(16).slice(1)+img[i+2].toString(16).padStart(2,"0"));
+  let rle=[], count=1;
+  for(let i=1;i<data.length;i++){ if(data[i]===data[i-1]) count++; else { rle.push(count+"#"+data[i-1]); count=1; } }
+  rle.push(count+"#"+data[data.length-1]);
+  document.getElementById("saveBox").value=rle.join(",");
+}
+function loadRLE(){
+  let str=document.getElementById("saveBox").value;
+  if(!str) return alert("No data");
+  let parts=str.split(","), pixels=[];
+  for(let p of parts){ let [c,h]=p.split("#"); for(let i=0;i<parseInt(c);i++) pixels.push(h); }
+  for(let i=0;i<pixels.length;i++){
+    let y=Math.floor(i/canvas.width), x=i%canvas.width;
+    let hex=pixels[i]; let r=parseInt(hex.slice(0,2),16), g=parseInt(hex.slice(2,4),16), b=parseInt(hex.slice(4,6),16);
+    ctx.fillStyle=`rgb(${r},${g},${b})`; ctx.fillRect(x,y,1,1);
+  }
+  saveHistory(); drawGrid();
+}
+document.getElementById("saveRLEBtn").onclick=saveRLE;
+document.getElementById("loadRLEBtn").onclick=loadRLE;
+
+// --- Export ---
+document.getElementById("exportPNGBtn").onclick=()=>{ let url=canvas.toDataURL("image/png"); let link=document.createElement("a"); link.href=url; link.download="pixel_art.png"; link.click(); }
+
+// --- Init ---
+ctx.fillStyle="#ffffff"; ctx.fillRect(0,0,canvas.width,canvas.height); saveHistory(); drawGrid();
+</script>
+</body>
+</html>
